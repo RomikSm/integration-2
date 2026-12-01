@@ -25,11 +25,25 @@ python -m venv .venv
 
 ## Запуск у Docker
 
+Основний `Dockerfile` — багатоступеневий: етап `trainer` навчає модель, етап `runtime`
+містить лише сервіс і артефакти, працює від користувача `appuser` і має `HEALTHCHECK`.
+
 ```bash
-docker build -t kws-api:1.0 .
-docker run -d --name kws -p 8000:8000 kws-api:1.0
+docker build -t kws-api:2.0 .
+docker run -d --name kws -p 8000:8000 kws-api:2.0
+docker ps                       # статус healthy
 curl http://localhost:8000/health
 ```
+
+Для порівняння збережено односхідчастий варіант:
+
+```bash
+docker build -f Dockerfile.singlestage -t kws-api:1.0 .
+docker images kws-api
+```
+
+Кількість епох для швидкої збірки в CI задається аргументом:
+`docker build --build-arg EPOCHS=3 -t kws-api:ci .`
 
 ## API
 

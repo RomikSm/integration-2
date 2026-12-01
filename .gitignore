@@ -4,4 +4,6 @@ __pycache__/
 data/
 artifacts/
 metrics/
+docker-samples/
+ci-samples/
 .idea/
