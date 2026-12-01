@@ -1,4 +1,4 @@
-name: CI
+﻿name: CI
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
 
 env:
   IMAGE: kws-api
-  MIN_ACCURACY: 80
+  MIN_ACCURACY: 99
 
 jobs:
   lint:
