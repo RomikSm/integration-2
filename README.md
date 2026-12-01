@@ -25,25 +25,36 @@ python -m venv .venv
 
 ## Запуск у Docker
 
-Основний `Dockerfile` — багатоступеневий: етап `trainer` навчає модель, етап `runtime`
-містить лише сервіс і артефакти, працює від користувача `appuser` і має `HEALTHCHECK`.
+`Dockerfile` має дві цілі: `trainer` навчає модель під час `docker run`, а `runtime`
+містить лише сервіс і готові артефакти, працює від користувача `appuser` і має `HEALTHCHECK`.
 
 ```bash
-docker build -t kws-api:2.0 .
-docker run -d --name kws -p 8000:8000 kws-api:2.0
+docker build --target trainer -t kws-trainer:1.0 .
+docker run --rm -v "$PWD/artifacts:/artifacts" kws-trainer:1.0 \
+    --classes yes no up down --epochs 10 --seed 42 --out /artifacts
+
+docker build --target runtime -t kws-api:3.0 .
+docker run -d --name kws -p 8000:8000 kws-api:3.0
 docker ps                       # статус healthy
 curl http://localhost:8000/health
 ```
 
-Для порівняння збережено односхідчастий варіант:
+Для порівняння збережено односхідчастий варіант (навчання під час збірки):
 
 ```bash
 docker build -f Dockerfile.singlestage -t kws-api:1.0 .
 docker images kws-api
 ```
 
-Кількість епох для швидкої збірки в CI задається аргументом:
-`docker build --build-arg EPOCHS=3 -t kws-api:ci .`
+## CI/CD
+
+`.github/workflows/ml-pipeline.yml` — пайплайн `lint → train → verify → build-push`:
+навчання виконується в контейнері, модель і звіт зберігаються як артефакти,
+а після злиття в `main` образ публікується у GHCR.
+
+```bash
+docker pull ghcr.io/romiksm/integration-2/kws-api:latest
+```
 
 ## API
 

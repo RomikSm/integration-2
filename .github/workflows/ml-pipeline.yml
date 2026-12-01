@@ -1,0 +1,172 @@
+name: ml-pipeline
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      epochs:
+        description: "Кількість епох навчання"
+        default: "10"
+      push_image:
+        description: "Опублікувати образ у GHCR"
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  EPOCHS: ${{ inputs.epochs || (github.event_name == 'pull_request' && '3' || '10') }}
+  MIN_ACCURACY: ${{ github.event_name == 'pull_request' && '60' || '80' }}
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Встановити ruff
+        run: pip install ruff==0.8.4
+      - name: Перевірити код
+        run: ruff check src/ scripts/
+
+  train:
+    name: train
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Зібрати образ для навчання
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: trainer
+          load: true
+          tags: kws-trainer:ci
+          cache-from: type=gha,scope=trainer
+          cache-to: type=gha,mode=max,scope=trainer
+
+      - name: Навчити модель у контейнері
+        run: |
+          set -o pipefail
+          mkdir -p artifacts
+          docker run --rm -v "$PWD/artifacts:/artifacts" kws-trainer:ci \
+            --classes yes no up down --epochs "$EPOCHS" --seed 42 --out /artifacts 2>&1 \
+            | tee artifacts/train.log
+
+      - name: Зберегти модель як артефакт
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: model
+          path: artifacts/
+          retention-days: 14
+          if-no-files-found: error
+
+  verify:
+    name: verify
+    needs: train
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: model
+          path: artifacts/
+
+      - name: Зібрати образ сервісу
+        run: docker build --target runtime -t kws-api:ci .
+
+      - name: Запустити сервіс
+        run: |
+          docker run -d --name kws -p 8000:8000 kws-api:ci
+          for i in $(seq 1 30); do
+            curl -sf http://localhost:8000/health && exit 0
+            sleep 2
+          done
+          exit 1
+
+      - name: Перевірка на еталонних зразках
+        run: |
+          pip install requests
+          python scripts/verify_model.py --url http://localhost:8000 \
+            --expected samples/expected.json --out metrics/verify.json
+
+      - name: Контроль якості моделі
+        run: curl -sf http://localhost:8000/model-info | jq -e ".accuracy >= $MIN_ACCURACY"
+
+      - name: Вимірювання latency
+        run: |
+          python scripts/benchmark.py --url http://localhost:8000 --n 100 --warmup 10 \
+            --file samples/yes.wav --out metrics/latency.json
+
+      - name: Сформувати звіт
+        if: always()
+        run: |
+          mkdir -p metrics
+          docker logs kws > metrics/service.log 2>&1 || true
+          python scripts/make_report.py --metrics metrics/ --artifacts artifacts/ --out metrics/report.md
+          cat metrics/report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Зберегти звіт як артефакт
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: report
+          path: metrics/
+
+  build-push:
+    name: build-push
+    needs: verify
+    if: github.event_name == 'push' || inputs.push_image
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: model
+          path: artifacts/
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Авторизація у GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Підготувати теги образу
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}/kws-api
+          tags: |
+            type=sha
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Зібрати й опублікувати образ
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=runtime
+          cache-to: type=gha,mode=max,scope=runtime

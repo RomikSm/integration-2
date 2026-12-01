@@ -1,4 +1,4 @@
-# ---------- stage 1: навчання моделі ----------
+# ---------- stage 1: образ для навчання ----------
 FROM python:3.12-slim AS trainer
 
 WORKDIR /build
@@ -12,11 +12,8 @@ RUN pip install --no-cache-dir -r requirements-train.txt
 COPY src/ ./src/
 COPY scripts/ ./scripts/
 
-ARG EPOCHS=10
-RUN python -m src.train --classes yes no up down --epochs ${EPOCHS} --seed 42 \
-        --data-dir /build/data --out /build/artifacts \
-    && python -m scripts.make_samples --data-dir /build/data \
-        --model /build/artifacts/model.pt --out /build/samples
+ENTRYPOINT ["python", "-m", "src.train"]
+CMD ["--classes", "yes", "no", "up", "down", "--epochs", "10", "--seed", "42", "--out", "/artifacts"]
 
 # ---------- stage 2: сервіс інференсу ----------
 FROM python:3.12-slim AS runtime
@@ -30,8 +27,8 @@ COPY requirements-api.txt ./
 RUN pip install --no-cache-dir -r requirements-api.txt
 
 COPY src/ ./src/
-COPY --from=trainer /build/artifacts ./artifacts
-COPY --from=trainer /build/samples ./samples
+COPY samples/ ./samples/
+COPY artifacts/ ./artifacts/
 
 ENV MODEL_PATH=/app/artifacts/model.pt \
     PORT=8000 \

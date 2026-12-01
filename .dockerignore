@@ -4,6 +4,5 @@ __pycache__/
 *.pyc
 data/
 metrics/
-artifacts/
 *.ipynb
 .ipynb_checkpoints
